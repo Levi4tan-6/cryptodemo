@@ -4,12 +4,11 @@
 
 Este repo continue un Prototipo educativo de una criptomoneda escrito en Python. 
 Implementa las piezasccentrales de una blockchain (transacciones firmadas, bloques encadenados por
-hash, prueba de trabajo y consenso por la cadena más larga) y se concentra en
-evitar los errores de seguridad en los que suelen caer los proyectos pequeños.
+hash y prueba de trabajo) usando solo lo básico de Python.
 
 ## Cómo correrlo
 
-Requisitos: **Python 3.10 o superior** (el código usa la sintaxis `str | None`, que no existe en 3.9).
+Requisitos: **Python 3.9 o superior** (el código usa anotaciones como `list[str]`, que no existen en 3.8).
 Se recomienda crear y ejcutar los comandos dados a continuacion en un entorno virtual si quieren usar
 herramientas como uv ahi no me meto yo
 
@@ -44,10 +43,10 @@ cuentas con saldo y un nonce por cuenta, como Ethereum, porque es más fácil de
 
 | Archivo | Responsabilidad |
 |---|---|
-| `config.py` | Parámetros de la red: recompensa, halving, dificultad, comisión mínima, límites |
-| `crypto.py` | JSON canónico, SHA-256, árbol de Merkle y firmas Ed25519 |
-| `models.py` | Forma de los datos: `Transaccion` y `Bloque` (validación de tipos con Pydantic) |
-| `blockchain.py` | Reglas de validación, mempool, minado, cadena más larga y guardado en disco |
+| `config.py` | Parámetros de la red: recompensa, dificultad y transacciones por bloque |
+| `crypto.py` | SHA-256, árbol de Merkle y firmas Ed25519 |
+| `models.py` | Forma de los datos: `Transaccion` y `Bloque` |
+| `blockchain.py` | Reglas de validación, mempool y minado |
 | `demo.py` | Demostración en la terminal |
 
 ## Parámetros
@@ -55,23 +54,22 @@ cuentas con saldo y un nonce por cuenta, como Ethereum, porque es más fácil de
 | Parámetro | Valor |
 |---|---|
 | Unidad mínima | 1 PYC = 100.000.000 unidades (todo se guarda como entero) |
-| Recompensa por bloque | 50 PYC, se divide entre 2 cada 1.000 bloques |
+| Recompensa por bloque | 50 PYC |
 | Dificultad | el hash del bloque debe empezar con `0000` |
-| Comisión mínima | 1 unidad |
-| Transacciones por bloque | máximo 10 (más la coinbase), las de mayor comisión primero |
+| Transacciones por bloque | máximo 10 (más la coinbase), en orden de llegada |
 
 ## Reglas de validación
 
 Ninguna transacción entra a la mempool ni ningún bloque a la cadena sin cumplir todas:
 
 **Transacción** (`aplicar_transaccion` en `blockchain.py`)
-1. `monto > 0` y `comision >= COMISION_MINIMA`.
+1. `monto > 0` y `comision >= 0`.
 2. `remitente != destinatario`.
-3. Firma Ed25519 válida.
-4. `nonce` igual al esperado para esa cuenta (impide repetir una transacción vieja).
-5. Saldo suficiente, descontando lo ya comprometido en la mempool.
+3. `nonce` igual al esperado para esa cuenta (impide repetir una transacción vieja).
+4. Saldo suficiente, descontando lo ya comprometido en la mempool.
+5. Firma Ed25519 válida.
 
-**Bloque** (`validar_bloque` en `blockchain.py`)
+**Bloque** (`revisar_bloque` y `calcular_estado` en `blockchain.py`)
 1. `indice` = índice del bloque anterior + 1.
 2. `hash_anterior` = hash del bloque anterior.
 3. `raiz_tx` coincide con la raíz de Merkle de sus transacciones.
@@ -82,30 +80,20 @@ Ninguna transacción entra a la mempool ni ningún bloque a la cadena sin cumpli
 ## Decisiones de diseño
 
 - **Solo enteros para el dinero.** Los `float` tienen errores de redondeo (`0.1 + 0.2 != 0.3`).
-- **JSON canónico** (llaves ordenadas, sin espacios). El mismo dato produce siempre los
-  mismos bytes y, por tanto, el mismo hash.
-- **El nombre de la red va dentro de cada firma.** Una transacción firmada para otra red
-  que use este mismo código no es válida aquí.
-- **Claves en hexadecimal minúscula únicamente.** Si no, una misma clave tendría dos cuentas.
-- **Árbol de Merkle** con prefijos distintos para hojas y nodos internos, y sin duplicar el
+- **Árbol de Merkle** sin duplicar el
   último nodo de un nivel impar (el error CVE-2012-2459 de Bitcoin). Permite demostrar que
   una transacción está en un bloque con unos pocos hashes, sin descargar el bloque entero.
 - **La coinbase se acredita al final del bloque**, para que el minero no gaste en el mismo
   bloque lo que gana en él.
-- **Un lock** impide que dos hilos modifiquen la cadena a la vez. La prueba de trabajo se
-  calcula fuera del lock para no congelar el nodo mientras se mina.
-- **Guardado atómico** (archivo temporal + `os.replace`). Un corte de luz no deja un archivo
-  a medias. Al cargar, la cadena se revalida entera: no se confía en el disco.
+- **Los saldos no se guardan:** se calculan repasando la cadena desde el bloque génesis.
 
 ## Limitaciones y trabajo futuro
 
 - **Un solo proceso.** No hay red entre nodos; el siguiente paso sería un servidor
   (`nodo.py`) y una billetera de línea de comandos (`wallet.py`).
 - **Dificultad fija.** Bitcoin la ajusta para mantener ~10 minutos por bloque.
-- **La marca de tiempo de un bloque se compara con el reloj local**, así que dos nodos con relojes
-  distintos podrían discrepar sobre un bloque justo en el límite.
-- **Si la mempool está llena**, una transacción nueva se rechaza (no se reemplaza la de
-  menor comisión).
+- **Todo vive en memoria.** No se guarda nada en disco.
+- **Sin consenso entre nodos.** No se implementa la regla de la cadena más larga.
 
   Si alguien quiere leer el codigo esta muy comentado, recomiendo el siguiente orden:
 
@@ -123,7 +111,6 @@ Ninguna transacción entra a la mempool ni ningún bloque a la cadena sin cumpli
 - S. Josefsson e I. Liusvaara, RFC 8032, "Edwards-Curve Digital Signature Algorithm (EdDSA)", 2017. https://www.rfc-editor.org/rfc/rfc8032
 - B. Laurie, A. Langley y E. Kasper, RFC 6962, "Certificate Transparency" (árbol de Merkle, sección 2.1), 2013. https://www.rfc-editor.org/rfc/rfc6962
 - CVE-2012-2459, vulnerabilidad del árbol de Merkle de Bitcoin. https://nvd.nist.gov/vuln/detail/CVE-2012-2459
-- Documentación de Pydantic. https://docs.pydantic.dev/
 - Documentación de cryptography, "Ed25519 signing". https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ed25519/
 - Documentación de Python, "Common Object Structures" (`PyObject`, `ob_type`). https://docs.python.org/3/c-api/structures.html
 - https://docs.python.org/3/library/hashlib.html
