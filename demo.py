@@ -27,7 +27,7 @@ El flujo que se mostrara a continuacion sera el siguiente:
 
 import time
 
-from blockchain import CadenaDeBloques, ErrorCadena, validar_cadena
+from blockchain import CadenaDeBloques, validar_cadena
 from config import UNIDADES_POR_MONEDA
 from crypto import generar_claves, prueba_merkle, firmar, verificar_prueba_merkle
 from models import Bloque, Transaccion
@@ -117,30 +117,17 @@ def nombre_de(clave_publica):
 
 
 def crear_transaccion(remitente, destinatario, monedas, comision=1):
-    """Crea y firma una transacción en tres pasos. Solo quien tiene la clave privada puede firmarla.
-
-    ACLARACIONES:
-        - `**datos` desempaqueta el diccionario y pasa cada par clave-valor como argumento
-          con nombre a `Transaccion(...)`.
-        - Creamos una instancia de la clase `Transaccion` dos veces (primero sin firma y luego con `firma=firma`)
-          porque en models.py activamos `frozen=True`: una vez creada, no podemos modificarle
-          el campo `firma` después asi que paila
-    """
-    datos = {
-        "remitente": remitente["publica"],
-        "destinatario": destinatario["publica"],
-        "monto": monedas * UNIDADES_POR_MONEDA,  # pasamos de PYC a unidades enteras
-        "comision": comision,
-        "nonce": nodo.siguiente_nonce(remitente["publica"]),
-        "timestamp": time.time(),
-    }
-    que_firmar = Transaccion(
-        **datos
-    ).hash_a_firmar()  # 1. hash que resume la tx (sin firma + ID_RED)
-    firma = firmar(
-        remitente["privada"], que_firmar
-    )  # 2. firma digital Ed25519 con la clave privada
-    return Transaccion(**datos, firma=firma)  # 3. transacción definitiva ya firmada
+    """Crea y firma una transacción en tres pasos. Solo quien tiene la clave privada puede firmarla."""
+    tx = Transaccion(
+        remitente["publica"],
+        destinatario["publica"],
+        monedas * UNIDADES_POR_MONEDA,  # pasamos de PYC a unidades enteras
+        comision,
+        nodo.siguiente_nonce(remitente["publica"]),
+    )  # 1. transacción todavía sin firma
+    que_firmar = tx.hash_a_firmar()  # 2. hash que resume la tx (sin firma)
+    tx.firma = firmar(remitente["privada"], que_firmar)  # 3. firma digital Ed25519 con la clave privada
+    return tx
 
 
 def enviar(remitente, destinatario, monedas):
@@ -177,7 +164,7 @@ def minar(minero):
 # ---------------------------------------------------------------------------
 
 titulo("1. Se crea la blockchain")
-nodo = CadenaDeBloques(ruta=None)  # ruta=None: vive en memoria, no se guarda en disco
+nodo = CadenaDeBloques()
 print("   Toda blockchain empieza con un bloque fijo, el bloque génesis:\n")
 mostrar_bloque(nodo.cadena[0])
 pausa()
@@ -218,7 +205,7 @@ print("\n   (Mina ganó otros 50 PYC más las comisiones de las dos transaccione
 pausa()
 
 # Aquí ponemos a prueba la seguridad de la red con 4 intentos pa tumbarla.
-# Usamos `try / except ErrorCadena` para atajar el rechazo del nodo y ver por qué los rebota
+# Usamos `try / except Exception` para atajar el rechazo del nodo y ver por qué los rebota
 # sin que se nos reviente el script (una vez más, gracias a la IA).
 titulo("5. Cuatro trampas que la red rechaza")
 
@@ -227,28 +214,26 @@ titulo("5. Cuatro trampas que la red rechaza")
 print("\n   Trampa 1: David intenta enviar 1000 PYC (no los tiene)")
 try:
     enviar(david, santiago, 1000)
-except ErrorCadena as error:
+except Exception as error:
     print(f"   RECHAZADA: {error}")
 
 # Regla 2: Suplantación de identidad (hay que verificar la firma Ed25519)
 print(
     "\n   Trampa 2: Santiago crea una transacción 'de David para Santiago' y la firma con SU clave"
 )
-datos = {
-    "remitente": david["publica"],  # dice venir de David...
-    "destinatario": santiago["publica"],
-    "monto": 10 * UNIDADES_POR_MONEDA,
-    "comision": 1,
-    "nonce": nodo.siguiente_nonce(david["publica"]),
-    "timestamp": time.time(),
-}
-firma_de_santiago = firmar(
-    santiago["privada"], Transaccion(**datos).hash_a_firmar()
+falsa = Transaccion(
+    david["publica"],  # dice venir de David...
+    santiago["publica"],
+    10 * UNIDADES_POR_MONEDA,
+    1,
+    nodo.siguiente_nonce(david["publica"]),
+)
+falsa.firma = firmar(
+    santiago["privada"], falsa.hash_a_firmar()
 )  # ...pero la firma con la clave privada de Santiago (no coincide con la pública de David)
-falsa = Transaccion(**datos, firma=firma_de_santiago)
 try:
     nodo.agregar_transaccion(falsa)
-except ErrorCadena as error:
+except Exception as error:
     print(f"   RECHAZADA: {error}")
 
 # Regla 3: Ataque de repetición / Replay attack (control por nonce secuencial)
@@ -260,20 +245,30 @@ vieja = nodo.cadena[2].transacciones[
 ]  # la tx del paso 4 ya fue cobrada (nonce 0 gastado)
 try:
     nodo.agregar_transaccion(vieja)
-except ErrorCadena as error:
+except Exception as error:
     print(f"   RECHAZADA: {error}")
 
 # Regla 4: Inmutabilidad del historial (Árbol de Merkle y hash del bloque).
-# Como los campos de un `Bloque` son inmutables gracias a Pydantic (`frozen=True`), simulamos a un hacker que altera un bloque ya minado
-# (en memoria, sobre una copia de la cadena): pasamos el bloque a diccionario, alteramos el monto y lo volvemos a armar.(una vez mas cortesia de la ia, es mala cuando se lo propone)
+# Simulamos a un hacker que altera un bloque ya minado
+# (en memoria, sobre una copia de la cadena): armamos el mismo bloque pero con el monto alterado.(una vez mas cortesia de la ia, es mala cuando se lo propone)
 print("\n   Trampa 4: alguien edita un bloque ya minado y cambia 5 PYC por 500 PYC")
-copia = nodo.cadena.copy()
-datos = copia[2].model_dump()
-datos["transacciones"][2]["monto"] = 500 * UNIDADES_POR_MONEDA
-copia[2] = Bloque.model_validate(datos)
+copia = nodo.cadena[:]
+original = copia[2]
+vieja = original.transacciones[2]
+tx_falsa = Transaccion(
+    vieja.remitente, vieja.destinatario, 500 * UNIDADES_POR_MONEDA, vieja.comision, vieja.nonce, vieja.firma
+)
+copia[2] = Bloque(
+    original.indice,
+    original.transacciones[:2] + [tx_falsa],
+    original.hash_anterior,
+    original.raiz_tx,
+    original.nonce,
+    original.hash,
+)
 try:
     validar_cadena(copia)
-except ErrorCadena as error:
+except Exception as error:
     print(f"   RECHAZADA: {error}")
     print("   (cambiar una sola transacción cambia el raiz_tx, y eso rompe el bloque)")
 pausa()
